@@ -48,9 +48,14 @@ def init_db():
             primary_diagnosis TEXT,
             severity TEXT,
             confidence_score REAL,
-            recommended_procedures TEXT
+            recommended_procedures TEXT,
+            username TEXT
         )
     ''')
+    try:
+        c.execute("ALTER TABLE patients_reports ADD COLUMN username TEXT")
+    except sqlite3.OperationalError:
+        pass
     c.execute('''
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -267,16 +272,28 @@ model.fit(X, y)
 if 'logged_in' not in st.session_state:
     st.session_state['logged_in'] = False
 
+# Check for backend authentication callbacks
+if "auth_status" in st.query_params and st.query_params["auth_status"] == "success":
+    st.session_state['logged_in'] = True
+    st.session_state['username'] = st.query_params.get("username", "google_oauth_user")
+    st.toast("Authenticated securely via Backend Auth Service!", icon="✅")
+    st.query_params.clear()
+    time.sleep(0.5)
+
 if not st.session_state['logged_in']:
     _, center_col, _ = st.columns([1, 1.5, 1])
     
     with center_col:
-        st.markdown("<div class='login-container' style='height: auto; margin-top: 5vh; margin-bottom: 20px;'><div class='login-box'>", unsafe_allow_html=True)
-        if '⚕️' not in splash_html:
-            st.markdown(f"{splash_html}", unsafe_allow_html=True)
-        st.markdown("<h1 style='margin-bottom:10px; font-size:2.5rem; text-transform: uppercase; letter-spacing: 2px;'>Secure Portal</h1>", unsafe_allow_html=True)
-        st.markdown("<p style='color:#a8dadc;'>Enter credentials to access Medical AI</p>", unsafe_allow_html=True)
-        st.markdown("</div></div>", unsafe_allow_html=True)
+        header_html = f"""
+        <div class='login-container' style='height: auto; margin-top: 2vh; margin-bottom: 5px;'>
+            <div class='login-box'>
+                {'<div style="font-size: 5rem;">⚕️</div>' if splash_html == '⚕️' else splash_html}
+                <h1 style='margin-bottom:10px; font-size:2.5rem; text-transform: uppercase; letter-spacing: 2px;'>Secure Portal</h1>
+                <p style='color:#a8dadc;'>Enter credentials to access Medical AI</p>
+            </div>
+        </div>
+        """
+        st.markdown(header_html, unsafe_allow_html=True)
         
         tab_login, tab_signup = st.tabs(["🔒 Login", "📝 Sign Up"])
         
@@ -295,16 +312,13 @@ if not st.session_state['logged_in']:
                     conn.close()
                     if user:
                         st.session_state['logged_in'] = True
+                        st.session_state['username'] = user[1]
                         st.rerun()
                     else:
                         st.error("⚠️ Invalid authentication credentials")
                         
             st.markdown("<div style='text-align: center; margin: 15px 0; color: #a8dadc;'>— OR —</div>", unsafe_allow_html=True)
-            if st.button("🌐 Continue with Google", key="google_login", use_container_width=True):
-                st.toast("Google OAuth Simulation: Authenticated via Google Workspace...", icon="🌐")
-                time.sleep(1)
-                st.session_state['logged_in'] = True
-                st.rerun()
+            st.link_button("🌐 Continue with Google", "http://localhost:8000/login/google", use_container_width=True)
 
         with tab_signup:
             with st.form("signup_form", clear_on_submit=True):
@@ -332,12 +346,7 @@ if not st.session_state['logged_in']:
                             conn.close()
                             
             st.markdown("<div style='text-align: center; margin: 15px 0; color: #a8dadc;'>— OR —</div>", unsafe_allow_html=True)
-            if st.button("🌐 Sign up with Google", key="google_signup", use_container_width=True):
-                st.toast("Google OAuth Simulation: Initializing profile linking...", icon="🌐")
-                time.sleep(1)
-                st.toast("Registration complete!", icon="✅")
-                st.session_state['logged_in'] = True
-                st.rerun()
+            st.link_button("🌐 Sign up with Google", "http://localhost:8000/login/google", use_container_width=True)
 
 else:
     # --- MAIN DASHBOARD ---
@@ -348,6 +357,7 @@ else:
     with head_col2:
         if st.button("Logout"):
             st.session_state['logged_in'] = False
+            st.session_state['username'] = None
             st.rerun()
 
     tab1, tab2 = st.tabs(["🩺 New Diagnostic Scan", "📂 Patient History Backend"])
@@ -482,11 +492,12 @@ else:
                 record_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 conn = sqlite3.connect('clinical_records.db')
                 c = conn.cursor()
+                current_username = st.session_state.get('username', 'unknown')
                 c.execute('''
                     INSERT INTO patients_reports 
-                    (timestamp, patient_name, age, gender, primary_diagnosis, severity, confidence_score, recommended_procedures)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ''', (record_time, patient_name, patient_age, patient_gender, prediction, severity, float(sorted_diseases[0][1]), rec))
+                    (timestamp, patient_name, age, gender, primary_diagnosis, severity, confidence_score, recommended_procedures, username)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ''', (record_time, patient_name, patient_age, patient_gender, prediction, severity, float(sorted_diseases[0][1]), rec, current_username))
                 conn.commit()
                 conn.close()
                 st.toast(f"Report for {patient_name} securely saved to Backend.", icon='💾')
@@ -532,7 +543,9 @@ else:
         
         conn = sqlite3.connect('clinical_records.db')
         try:
-            past_reports = pd.read_sql_query("SELECT id as ID, timestamp as Timestamp, patient_name as 'Patient Name', age as Age, gender as Gender, primary_diagnosis as Diagnosis, severity as Severity, round(confidence_score * 100, 1) || '%' as Confidence, recommended_procedures as 'Recommendation' FROM patients_reports ORDER BY id DESC", conn)
+            current_user = st.session_state.get('username', 'unknown')
+            query = "SELECT id as ID, timestamp as Timestamp, patient_name as 'Patient Name', age as Age, gender as Gender, primary_diagnosis as Diagnosis, severity as Severity, round(confidence_score * 100, 1) || '%' as Confidence, recommended_procedures as 'Recommendation' FROM patients_reports WHERE username=? ORDER BY id DESC"
+            past_reports = pd.read_sql_query(query, conn, params=(current_user,))
             
             if len(past_reports) == 0:
                 st.info("⚠️ No patient records found in the backend yet. Run a scan to populate the database.")
